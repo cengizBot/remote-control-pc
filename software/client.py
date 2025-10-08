@@ -12,6 +12,7 @@ import numpy as np
 import cv2
 from concurrent.futures import ThreadPoolExecutor
 import time
+import pyaudio
 
 class RelayMessage:
     def __init__(self, date: str, sender: str, receiver: str, metadata: dict):
@@ -68,6 +69,7 @@ class Client:
         self.permission_remote_access = False
         self.running = True
         self.executor = ThreadPoolExecutor(max_workers=2)
+        self.p = pyaudio.PyAudio()
 
     def log(self, message):
         self.queue.put(f"[Client-{self.client_id}] {message}")
@@ -119,8 +121,11 @@ class Client:
             return
         try:
             if "image" in message_obj.metadata and isinstance(message_obj.metadata["image"], bytes):
-                await self.ws.send(message_obj.metadata["image"])
+                await self.ws.send(b'IMG:' + message_obj.metadata["image"])
                 self.log(f"Image binaire envoyée à {message_obj.to_client}")
+            elif "audio" in message_obj.metadata and isinstance(message_obj.metadata["audio"], bytes):
+                await self.ws.send(b'AUD:' + message_obj.metadata["audio"])
+                self.log(f"Audio binaire envoyé à {message_obj.to_client}")
             else:
                 message_json = message_obj.to_json()
                 await self.ws.send(message_json)
@@ -284,27 +289,59 @@ class Client:
     async def handle_unknown_action_type(self, message_obj: RelayMessage):
         self.log(f"Action de type inconnue reçue : {message_obj.metadata}")
 
+    async def send_audio_loop(self, receiver: str):
+        self.log("🔴 Démarrage envoi audio avec pyaudio")
+        CHUNK = 1024  # Taille des chunks audio
+        FORMAT = pyaudio.paInt16  # Format 16-bit
+        CHANNELS = 1  # Mono pour simplicité
+        RATE = 44100  # Fréquence d'échantillonnage standard
+        stream = self.p.open(format=FORMAT, channels=CHANNELS, rate=RATE, input=True, frames_per_buffer=CHUNK)
+        try:
+            while self.permission_remote_access and self.running:
+                def capture_audio():
+                    return stream.read(CHUNK)
+                audio_chunk = await asyncio.get_running_loop().run_in_executor(self.executor, capture_audio)
+                message = RelayMessage(
+                    date=self.get_current_date(),
+                    sender=self.client_id,
+                    receiver=receiver,
+                    metadata={"action": Actions.ACTIVITY_REPLY_FROM_SOFTWARE, "audio": audio_chunk}
+                )
+                await self.send_to(message)
+                await asyncio.sleep(0.01)  # Ajuste pour réduire la latence sans surcharger
+        except Exception as e:
+            self.log(f"Erreur lors de l'envoi audio : {e}")
+        finally:
+            stream.stop_stream()
+            stream.close()
+
     async def send_screen_loop(self, receiver: str):
         self.log("🔴 Démarrage envoi écran optimisé avec MSS + JPEG binaire")
-        with mss.mss() as sct:
-            monitor = sct.monitors[self.MONITOR_USED]
+
+        # Récupère les monitors une fois, avec une instance temporaire
+        with mss.mss() as temp_sct:
+            monitors = temp_sct.monitors
+            monitor = monitors[self.MONITOR_USED]  # C'est un dict simple, réutilisable
+
             frame_counter = 0
             while self.permission_remote_access and self.running:
                 try:
                     def capture_and_encode():
-                        start_time = time.time()
-                        sct_img = sct.grab(monitor)
-                        img = np.array(sct_img)
-                        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-                        img = cv2.resize(img, (1280, 720))
-                        ret, jpeg = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-                        if not ret:
-                            raise ValueError("Erreur encodage JPEG")
-                        img_bytes = jpeg.tobytes()
-                        self.log(f"Temps d'encodage : {time.time() - start_time:.2f}s")
-                        return img_bytes
+                        with mss.mss() as sct:  # Crée et initialise mss DANS le thread
+                            start_time = time.time()
+                            sct_img = sct.grab(monitor)  # grab ici, handles OK
+                            img = np.array(sct_img)
+                            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+                            img = cv2.resize(img, (1280, 720))
+                            ret, jpeg = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
+                            if not ret:
+                                raise ValueError("Erreur encodage JPEG")
+                            img_bytes = jpeg.tobytes()
+                            self.log(f"Temps d'encodage : {time.time() - start_time:.2f}s")
+                            return img_bytes
 
                     img_bytes = await asyncio.get_running_loop().run_in_executor(self.executor, capture_and_encode)
+
                     message = RelayMessage(
                         date=self.get_current_date(),
                         sender=self.client_id,
@@ -315,7 +352,7 @@ class Client:
                     frame_counter += 1
                     if frame_counter % 10 == 0:
                         self.log(f"Frame {frame_counter} envoyée")
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.05)
                 except Exception as e:
                     self.log(f"Erreur lors de l'envoi d’écran optimisé : {e}")
                     break
@@ -326,6 +363,7 @@ class Client:
 
     def stop(self):
         self.running = False
+        self.p.terminate()
         self.executor.shutdown(wait=False)
 
 class GUI:
@@ -406,6 +444,11 @@ class GUI:
                 self.client.send_screen_loop(client_name),
                 self.loop
             )
+            # TODO decommenter ici
+            # asyncio.run_coroutine_threadsafe(
+            #     self.client.send_audio_loop(client_name),
+            #     self.loop
+            # )
 
         def on_reject():
             self.client.permission_remote_access = False

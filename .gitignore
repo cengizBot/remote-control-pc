@@ -1,0 +1,17 @@
+pycache/ *.py[cod] *$py.class
+
+venv/ .env/ env/ .venv/
+
+site-packages/ dist/ build/ *.egg-info/ *.egg
+
+.pip_cache/ .pypirc .tox/ .coverage coverage.xml *.cover *.log
+
+software/Scripts/
+software/Lib/
+software/build/
+software/pyvenv.cfg
+
+server-reply/Scripts/
+server-reply/Lib/
+server-reply/build/
+server-reply/pyvenv.cfg

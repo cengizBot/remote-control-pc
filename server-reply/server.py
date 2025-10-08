@@ -147,7 +147,7 @@ class ServerRelay:
         try:
             async for raw_message in ws:
                 if isinstance(raw_message, bytes):
-                    self.log(f"[Relay] Image binaire reçue de {client_id}, relayée aux clients WEBSITE_*")
+                    self.log(f"[Relay] Données binaires reçues de {client_id}, relayées aux clients WEBSITE_*")
                     for cid, target_client in self.clients.items():
                         if cid.startswith("WEBSITE_"):
                             try:

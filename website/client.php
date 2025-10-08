@@ -180,7 +180,12 @@
                     y: 0
                 };
                 this.isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-                this.permissionGranted = false; // Track permission state
+                this.permissionGranted = false;
+                // Audio context et file d'attente
+                this.audioCtx = new(window.AudioContext || window.webkitAudioContext)();
+                this.audioQueue = [];
+                this.isPlaying = false;
+                this.lastTouchStart = 0; // Pour détecter les taps courts
             }
 
             log(message) {
@@ -189,6 +194,23 @@
                 this.logElement.appendChild(p);
                 this.logElement.scrollTop = this.logElement.scrollHeight;
                 console.log(message);
+            }
+
+            // Joue le prochain chunk audio
+            playNextAudioChunk() {
+                if (this.isPlaying || this.audioQueue.length === 0) return;
+                this.isPlaying = true;
+                const chunk = this.audioQueue.shift(); // Float32Array
+                const buffer = this.audioCtx.createBuffer(1, chunk.length, 44100); // Mono, 44.1kHz
+                buffer.copyToChannel(chunk, 0);
+                const source = this.audioCtx.createBufferSource();
+                source.buffer = buffer;
+                source.connect(this.audioCtx.destination);
+                source.start(0);
+                source.onended = () => {
+                    this.isPlaying = false;
+                    this.playNextAudioChunk(); // Joue le suivant
+                };
             }
 
             updateCursorPosition(x, y, sendToServer = true) {
@@ -253,6 +275,7 @@
                 return new Promise((resolve, reject) => {
                     this.log(`[Client-${this.clientId}] Connexion à ${this.serverUri} ...`);
                     this.ws = new WebSocket(this.serverUri);
+                    this.ws.binaryType = 'arraybuffer'; // Pour recevoir les binaires comme ArrayBuffer
 
                     this.ws.onopen = () => {
                         this.log(`[Client-${this.clientId}] Connecté`);
@@ -270,17 +293,32 @@
                     };
 
                     this.ws.onmessage = (event) => {
-                        if (event.data instanceof Blob) {
-                            const reader = new FileReader();
-                            reader.onload = () => {
+                        if (event.data instanceof ArrayBuffer) {
+                            const data = new Uint8Array(event.data);
+                            const prefix = String.fromCharCode(...data.slice(0, 4)); // 'IMG:' ou 'AUD:'
+                            const payload = data.slice(4); // Le reste des données
+
+                            if (prefix === 'IMG:') {
+                                // Image
+                                const blob = new Blob([payload], {
+                                    type: 'image/jpeg'
+                                });
                                 const imgElement = document.getElementById("remoteScreen");
-                                imgElement.src = reader.result;
+                                imgElement.src = URL.createObjectURL(blob);
                                 this.log("[Client] Image binaire reçue");
-                            };
-                            reader.onerror = () => {
-                                this.log("[Erreur] Échec de la lecture de l'image binaire");
-                            };
-                            reader.readAsDataURL(event.data);
+                            } else if (prefix === 'AUD:') {
+                                // Audio
+                                const int16Array = new Int16Array(payload.buffer);
+                                const float32Array = new Float32Array(int16Array.length);
+                                for (let i = 0; i < int16Array.length; i++) {
+                                    float32Array[i] = int16Array[i] / 32768; // Normalise -1 à 1
+                                }
+                                this.audioQueue.push(float32Array);
+                                this.playNextAudioChunk();
+                                this.log("[Client] Audio binaire reçu");
+                            } else {
+                                this.log("[Erreur] Préfixe binaire inconnu");
+                            }
                         } else {
                             const data = event.data;
                             this.log(`[Client-${this.clientId}] reçu : ${data}`);
@@ -311,7 +349,7 @@
                                                     this.remoteAccessDeny();
                                                     break;
                                                 case Actions.ACTIVITY_REPLY_FROM_SOFTWARE:
-                                                    this.log(`[Info] Message ACTIVITY_REPLY_FROM_SOFTWARE ignoré (image binaire attendue)`);
+                                                    this.log(`[Info] Message ACTIVITY_REPLY_FROM_SOFTWARE ignoré (image ou audio binaire attendu)`);
                                                     break;
                                             }
                                             break;
@@ -400,7 +438,7 @@
             let host = window.location.host;
 
             if (!host) {
-                host = '192.168.1.26';
+                const host = prompt("Entrez l'adresse ip du pc remote :");
             }
             input.value = `${proto}//${host}:8765`;
 
@@ -462,6 +500,60 @@
                 client.isMouseDown = false;
                 cursorOverlay.style.display = 'none';
             });
+
+            // === 📱 Gestion du contrôle tactile ===
+            if ('ontouchstart' in window) {
+                const remoteScreen = document.getElementById("remoteScreen");
+                const cursorOverlay = document.getElementById("cursorOverlay");
+                let lastMoveTime = 0;
+                const throttleDelay = 50;
+
+                remoteScreen.addEventListener("touchstart", function(event) {
+                    if (!client || !client.permissionGranted) return;
+                    event.preventDefault();
+
+                    const touch = event.touches[0];
+                    const rect = remoteScreen.getBoundingClientRect();
+                    const x = touch.clientX - rect.left;
+                    const y = touch.clientY - rect.top;
+
+                    client.isMouseDown = true;
+                    cursorOverlay.style.display = 'block';
+                    client.updateCursorPosition(x, y, false);
+                    client.sendMouseEvent(TypeActionFromClient.MOUSEDOWN, x, y);
+                });
+
+                remoteScreen.addEventListener("touchmove", function(event) {
+                    if (!client || !client.permissionGranted || !client.isMouseDown) return;
+                    event.preventDefault();
+
+                    const now = Date.now();
+                    if (now - lastMoveTime < throttleDelay) return;
+                    lastMoveTime = now;
+
+                    const touch = event.touches[0];
+                    const rect = remoteScreen.getBoundingClientRect();
+                    const x = touch.clientX - rect.left;
+                    const y = touch.clientY - rect.top;
+
+                    client.updateCursorPosition(x, y, true);
+                });
+
+                remoteScreen.addEventListener("touchend", function(event) {
+                    if (!client || !client.permissionGranted) return;
+                    event.preventDefault();
+
+                    const rect = remoteScreen.getBoundingClientRect();
+                    const touch = event.changedTouches[0];
+                    const x = touch.clientX - rect.left;
+                    const y = touch.clientY - rect.top;
+
+                    client.isMouseDown = false;
+                    client.sendMouseEvent(TypeActionFromClient.MOUSEUP, x, y);
+                    cursorOverlay.style.display = 'none';
+                });
+            }
+
         });
 
         document.getElementById("connectBtn").addEventListener("click", async () => {

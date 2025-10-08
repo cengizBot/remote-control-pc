@@ -29,11 +29,11 @@
 
 ## ⚙️ 3. Start le projet depuis le code source
 
-1. **📄 Rendez vous a la racine du projet server-reply et software et créez un env virtuel python**
+1. **Rendez vous a la racine du projet server-reply et software et créez un env virtuel python**
 ```java
 python -m venv .
 ```
-2. **📄 Démarrer l'env**
+2. **Démarrer l'env**
 ```java
 .\Scripts\activate
 ```
@@ -48,6 +48,16 @@ python server.py
 5. **Start le software depuis software**
 ```java
 python client.py
+```
+
+6**Si vous modifiez le code source et souhaitez recréer les exécutables, faites ceci**
+```java
+# depuis le dossier 📁 software
+pyinstaller client.spec      
+```
+```java
+# depuis le dossier 📁 server-reply
+pyinstaller server.spec      
 ```
 ---
 
