@@ -444,11 +444,10 @@ class GUI:
                 self.client.send_screen_loop(client_name),
                 self.loop
             )
-            # TODO decommenter ici
-            # asyncio.run_coroutine_threadsafe(
-            #     self.client.send_audio_loop(client_name),
-            #     self.loop
-            # )
+            asyncio.run_coroutine_threadsafe(
+                self.client.send_audio_loop(client_name),
+                self.loop
+            )
 
         def on_reject():
             self.client.permission_remote_access = False

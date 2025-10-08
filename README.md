@@ -50,7 +50,7 @@ python server.py
 python client.py
 ```
 
-6**Si vous modifiez le code source et souhaitez recréer les exécutables, faites ceci**
+6. **Si vous modifiez le code source et souhaitez recréer les exécutables, faites ceci**
 ```java
 # depuis le dossier 📁 software
 pyinstaller client.spec      
